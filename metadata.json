@@ -1,0 +1,5 @@
+{
+  "name": "NoteStream",
+  "description": "A secure and intuitive note-taking application with support for text, images, and file attachments.",
+  "requestFramePermissions": []
+}
