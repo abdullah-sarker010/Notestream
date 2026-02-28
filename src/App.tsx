@@ -12,7 +12,7 @@ import {
   ChevronLeft,
   Save,
   Loader2,
-  User,
+  User as UserIcon,
   Lock,
   Mail,
   Bold,
@@ -24,27 +24,24 @@ import {
 import ReactQuill from 'react-quill-new';
 import 'react-quill-new/dist/quill.snow.css';
 import { cn } from "./lib/utils";
+import { supabase } from "./lib/supabase";
+import { User } from "@supabase/supabase-js";
 
 // --- Types ---
 
 interface Attachment {
-  id: number;
+  id: string;
   filename: string;
   path: string;
   mimeType: string;
 }
 
 interface Note {
-  id: number;
+  id: string;
   title: string;
   content: string;
   updatedAt: string;
   attachments: Attachment[];
-}
-
-interface User {
-  id: number;
-  email: string;
 }
 
 // --- Main App Component ---
@@ -55,13 +52,16 @@ export default function App() {
   const [showAuthModal, setShowAuthModal] = useState(false);
 
   useEffect(() => {
-    fetch("/api/auth/me")
-      .then(res => res.json())
-      .then(data => {
-        setUser(data.user);
-        setLoading(false);
-      })
-      .catch(() => setLoading(false));
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      setUser(session?.user ?? null);
+      setLoading(false);
+    });
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user ?? null);
+    });
+
+    return () => subscription.unsubscribe();
   }, []);
 
   if (loading) {
@@ -121,23 +121,16 @@ function AuthPage({ onAuthSuccess }: { onAuthSuccess: (u: User) => void }) {
     setError("");
     setLoading(true);
 
-    const endpoint = isLogin ? "/api/auth/login" : "/api/auth/signup";
     try {
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        const meRes = await fetch("/api/auth/me");
-        const meData = await meRes.json();
-        onAuthSuccess(meData.user);
+      if (isLogin) {
+        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        if (error) throw error;
       } else {
-        setError(data.error || "Something went wrong");
+        const { error } = await supabase.auth.signUp({ email, password });
+        if (error) throw error;
       }
-    } catch (err) {
-      setError("Failed to connect to server");
+    } catch (err: any) {
+      setError(err.message || "Something went wrong");
     } finally {
       setLoading(false);
     }
@@ -211,7 +204,7 @@ function AuthPage({ onAuthSuccess }: { onAuthSuccess: (u: User) => void }) {
 function Dashboard({ user, onLogout, onAuthRequired }: { user: User | null; onLogout: () => void; onAuthRequired: () => void }) {
   const [notes, setNotes] = useState<Note[]>([]);
   const [search, setSearch] = useState("");
-  const [selectedNoteId, setSelectedNoteId] = useState<number | null>(null);
+  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
 
@@ -225,10 +218,23 @@ function Dashboard({ user, onLogout, onAuthRequired }: { user: User | null; onLo
   }, [user]);
 
   const fetchNotes = async () => {
-    const res = await fetch("/api/notes");
-    if (res.ok) {
-      const data = await res.json();
-      setNotes(data);
+    const { data, error } = await supabase
+      .from('notes')
+      .select(`
+        *,
+        attachments (*)
+      `)
+      .order('updated_at', { ascending: false });
+    
+    if (!error && data) {
+      setNotes(data.map((n: any) => ({
+        ...n,
+        updatedAt: n.updated_at,
+        attachments: n.attachments.map((a: any) => ({
+          ...a,
+          mimeType: a.mime_type
+        }))
+      })));
     }
   };
 
@@ -238,22 +244,26 @@ function Dashboard({ user, onLogout, onAuthRequired }: { user: User | null; onLo
       return;
     }
     setIsCreating(true);
-    const res = await fetch("/api/notes", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: "New Note", content: "" }),
-    });
-    const data = await res.json();
-    await fetchNotes();
-    setSelectedNoteId(data.id);
+    const { data, error } = await supabase
+      .from('notes')
+      .insert([{ user_id: user.id, title: "New Note", content: "" }])
+      .select()
+      .single();
+    
+    if (!error && data) {
+      await fetchNotes();
+      setSelectedNoteId(data.id);
+    }
     setIsCreating(false);
   };
 
-  const handleDeleteNote = async (id: number) => {
+  const handleDeleteNote = async (id: string) => {
     if (!confirm("Are you sure you want to delete this note?")) return;
-    await fetch("/api/notes/" + id, { method: "DELETE" });
-    if (selectedNoteId === id) setSelectedNoteId(null);
-    fetchNotes();
+    const { error } = await supabase.from('notes').delete().eq('id', id);
+    if (!error) {
+      if (selectedNoteId === id) setSelectedNoteId(null);
+      fetchNotes();
+    }
   };
 
   const filteredNotes = notes.filter(n => 
@@ -274,7 +284,7 @@ function Dashboard({ user, onLogout, onAuthRequired }: { user: User | null; onLo
               className="flex items-center gap-2 px-3 py-2 bg-white border border-stone-200 rounded-full shadow-sm hover:shadow-md transition-all group"
             >
               <div className="w-8 h-8 rounded-full bg-stone-100 flex items-center justify-center text-stone-500 group-hover:bg-stone-200 transition-colors">
-                <User className="w-4 h-4" />
+                <UserIcon className="w-4 h-4" />
               </div>
               <span className="text-sm font-medium pr-1 max-w-[120px] truncate">{user.email}</span>
             </button>
@@ -293,9 +303,9 @@ function Dashboard({ user, onLogout, onAuthRequired }: { user: User | null; onLo
                   </div>
                   <button 
                     onClick={() => {
+                      supabase.auth.signOut();
                       onLogout();
                       setShowProfileMenu(false);
-                      fetch("/api/auth/logout", { method: "POST" });
                     }}
                     className="w-full flex items-center gap-2 px-3 py-2 text-sm text-red-500 hover:bg-red-50 rounded-xl transition-colors"
                   >
@@ -483,12 +493,12 @@ function NoteEditor({ note, onUpdate, onBack }: { note: Note; onUpdate: () => vo
 
   const handleSave = async () => {
     setIsSaving(true);
-    await fetch("/api/notes/" + note.id, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, content }),
-    });
-    await onUpdate();
+    const { error } = await supabase
+      .from('notes')
+      .update({ title, content, updated_at: new Date().toISOString() })
+      .eq('id', note.id);
+    
+    if (!error) await onUpdate();
     setIsSaving(false);
   };
 
@@ -497,14 +507,32 @@ function NoteEditor({ note, onUpdate, onBack }: { note: Note; onUpdate: () => vo
     if (!file) return;
 
     setIsUploading(true);
-    const formData = new FormData();
-    formData.append("file", file);
+    const fileExt = file.name.split('.').pop();
+    const fileName = `${Math.random()}.${fileExt}`;
+    const filePath = `${fileName}`;
 
     try {
-      await fetch("/api/upload/" + note.id, {
-        method: "POST",
-        body: formData,
-      });
+      const { error: uploadError } = await supabase.storage
+        .from('attachments')
+        .upload(filePath, file);
+
+      if (uploadError) throw uploadError;
+
+      const { data: { publicUrl } } = supabase.storage
+        .from('attachments')
+        .getPublicUrl(filePath);
+
+      const { error: dbError } = await supabase
+        .from('attachments')
+        .insert([{
+          note_id: note.id,
+          filename: file.name,
+          path: publicUrl,
+          mime_type: file.type
+        }]);
+
+      if (dbError) throw dbError;
+
       await onUpdate();
     } catch (err) {
       alert("Upload failed");
@@ -606,7 +634,7 @@ function NoteEditor({ note, onUpdate, onBack }: { note: Note; onUpdate: () => vo
                   </div>
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-medium truncate">{file.filename}</p>
-                    <p className="text-[10px] text-stone-400 uppercase tracking-tight">{file.mimeType.split('/')[1]}</p>
+                    <p className="text-[10px] text-stone-400 uppercase tracking-tight">{file.mimeType?.split('/')[1]}</p>
                   </div>
                   <a 
                     href={file.path} 
