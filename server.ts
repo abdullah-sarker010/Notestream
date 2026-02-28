@@ -78,7 +78,7 @@ app.post("/api/auth/signup", async (req, res) => {
     const info = db
       .prepare("INSERT INTO users (email, password) VALUES (?, ?)")
       .run(email, hashedPassword);
-    (req.session as any).userId = info.lastInsertRowid;
+    (req.session as any).userId = Number(info.lastInsertRowid);
     res.json({ success: true });
   } catch (e) {
     res.status(400).json({ error: "Email already exists" });
@@ -147,7 +147,7 @@ app.post("/api/notes", requireAuth, (req: any, res) => {
   const info = db
     .prepare("INSERT INTO notes (userId, title, content) VALUES (?, ?, ?)")
     .run(req.session.userId, title || "Untitled", content || "");
-  res.json({ id: info.lastInsertRowid });
+  res.json({ id: Number(info.lastInsertRowid) });
 });
 
 app.put("/api/notes/:id", requireAuth, (req: any, res) => {
@@ -159,6 +159,22 @@ app.put("/api/notes/:id", requireAuth, (req: any, res) => {
 });
 
 app.delete("/api/notes/:id", requireAuth, (req: any, res) => {
+  // Get attachments to delete files from disk
+  const attachments: any[] = db
+    .prepare("SELECT path FROM attachments WHERE noteId = ?")
+    .all(req.params.id);
+
+  attachments.forEach((att) => {
+    const filePath = path.join(__dirname, att.path);
+    if (fs.existsSync(filePath)) {
+      try {
+        fs.unlinkSync(filePath);
+      } catch (err) {
+        console.error(`Failed to delete file: ${filePath}`, err);
+      }
+    }
+  });
+
   db.prepare("DELETE FROM notes WHERE id = ? AND userId = ?").run(
     req.params.id,
     req.session.userId,
@@ -186,7 +202,7 @@ app.post(
       );
 
     res.json({
-      id: info.lastInsertRowid,
+      id: Number(info.lastInsertRowid),
       filename: req.file.originalname,
       path: `/uploads/${req.file.filename}`,
       mimeType: req.file.mimetype,
